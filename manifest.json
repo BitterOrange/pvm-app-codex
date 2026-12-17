@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "codex",
+  "version": "1.0.0",
+  "name": "Codex CLI",
+  "description": "OpenAI's coding agent for the terminal",
+  "homepage": "https://github.com/openai/codex",
+  "source": "official",
+  "window": false,
+  "start": "codex",
+  "distros": ["ubuntu", "debian"],
+  "arches": ["amd64", "arm64"],
+  "check_cmd": "test -x /usr/local/bin/codex",
+  "version_cmd": "home=$(getent passwd \"$PVM_USER\" | cut -d: -f6); runuser -u \"$PVM_USER\" -- env HOME=\"$home\" codex --version 2>/dev/null || true",
+  "steps": [
+    {"id": "download", "label": "Download installer"},
+    {"id": "install", "label": "Install Codex CLI"}
+  ]
+}

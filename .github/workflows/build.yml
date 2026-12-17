@@ -1,0 +1,97 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  lint-and-pack:
+    name: Linux · Lint and Pack
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate manifest and scripts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, re, sys
+          m = json.load(open("manifest.json"))
+          assert m["schema"] == 1
+          assert re.match(r"^[a-z0-9][a-z0-9-]{0,31}$", m["id"])
+          assert re.match(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$", m["version"])
+          assert m["source"] in ("official", "community")
+          assert m["homepage"].startswith("https://")
+          for k in ("name", "description", "start"):
+              assert m[k].strip()
+          print(f"manifest ok: {m['id']} {m['version']}")
+          PY
+          for f in install.sh uninstall.sh upgrade.sh; do
+            if [ -f "$f" ]; then
+              bash -n "$f"
+            fi
+          done
+      - name: Pack .pvmapp archive
+        run: |
+          set -euo pipefail
+          id=$(python3 -c 'import json; print(json.load(open("manifest.json"))["id"])')
+          ver=$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')
+          mkdir -p dist
+          files=(manifest.json install.sh)
+          for opt in uninstall.sh upgrade.sh icon.png; do
+            [ -f "$opt" ] && files+=("$opt")
+          done
+          [ -d files ] && files+=(files)
+          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -cf - "${files[@]}" | gzip -n > "dist/${id}_${ver}.pvmapp"
+          (cd dist && sha256sum "${id}_${ver}.pvmapp" > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+  release:
+    name: Release · Attest and Publish
+    needs: [lint-and-pack]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack release archive
+        id: pack
+        run: |
+          set -euo pipefail
+          id=$(python3 -c 'import json; print(json.load(open("manifest.json"))["id"])')
+          ver=$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')
+          tag="${GITHUB_REF_NAME}"
+          if [ "$tag" != "v${ver}" ]; then
+            echo "tag $tag does not match manifest version v${ver}" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          files=(manifest.json install.sh)
+          for opt in uninstall.sh upgrade.sh icon.png; do
+            [ -f "$opt" ] && files+=("$opt")
+          done
+          [ -d files ] && files+=(files)
+          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -cf - "${files[@]}" | gzip -n > "dist/${id}_${ver}.pvmapp"
+          cp manifest.json dist/manifest.json
+          (cd dist && sha256sum "${id}_${ver}.pvmapp" manifest.json > SHA256SUMS)
+          echo "archive=dist/${id}_${ver}.pvmapp" >> "$GITHUB_OUTPUT"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ steps.pack.outputs.archive }}
+            dist/manifest.json
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "${{ steps.pack.outputs.archive }}" \
+            dist/manifest.json \
+            dist/SHA256SUMS \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
